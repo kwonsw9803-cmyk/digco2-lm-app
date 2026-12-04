@@ -1,4 +1,4 @@
-"""Compare product-class classifiers on the 18 original and the 24 current literature records.
+"""Compare product-class classifiers on the 18 original and all current literature records.
 
 Usage (from the app folder): python scripts/evaluate_classifier.py [out.json]
 
@@ -63,7 +63,7 @@ NUMBERS = {"Temp_representative_C_ML": "Temp_representative_C", "Voltage_V_ML": 
 
 
 def load_rows():
-    """One row per entry (24 records, 25 entries) with the original encodings; unreported numbers stay NaN.
+    """One row per entry (a record may have several) with the original encodings; unreported numbers stay NaN.
 
     The 18 records of the deployed model keep the numbers stored in Step4, so correcting the database later does not
     change what is evaluated here (corrected_after_training lists the differences).
@@ -216,7 +216,7 @@ def loocv_published_settings():
 
 
 def step6_if_retrained(df):
-    """What the stored Step 6 ranking would become with the 24-record model (recipe A, not deployed)."""
+    """What the stored Step 6 ranking would become with a model of all records (recipe A, not deployed)."""
     cols = tc.CATEGORICAL + tc.NUMERIC
     d = prepare(df, "A")
     new = tc.build().fit(d[cols], d[tc.TARGET])
@@ -247,10 +247,10 @@ def main(out=None):
     if bad:
         raise SystemExit(1)
     y = df["Product_class"].to_numpy(dtype=object)
-    report = {"class_counts_24": df["Product_class"].value_counts().to_dict()}
+    report = {"class_counts_all": df["Product_class"].value_counts().to_dict()}
     new = df["Record_ID"] > 18
 
-    # External test: the deployed model has never seen records 19-24.
+    # External test: the deployed model has never seen the records after 18.
     bundle = joblib.load(APP / "product_classifier_random_forest.pkl")
     med18 = df[~new].drop_duplicates("Record_ID")[tc.NUMERIC].median()
     X_new = df.loc[new, bundle["training_columns"]].copy()
@@ -258,12 +258,12 @@ def main(out=None):
     p = bundle["model"].predict(X_new)
     report["deployed_on_new_records"] = [
         {"Record_ID": int(i), "actual": a, "predicted": q} for i, a, q in zip(df.loc[new, "Record_ID"], y[new], p)]
-    print("\n== deployed model on the 6 unseen records:", int((p == y[new]).sum()), "of 6 correct")
+    print(f"\n== deployed model on the {int(new.sum())} unseen entries:", int((p == y[new]).sum()), "correct")
     for r in report["deployed_on_new_records"]:
         print("  ", r)
 
     schemes = {"leave-one-record-out": df["Record_ID"].to_numpy(), "leave-one-paper-out": df["Group"].to_numpy()}
-    for label, mask in [("18 original records", ~new.to_numpy()), ("24 records", np.ones(len(df), bool))]:
+    for label, mask in [("18 original records", ~new.to_numpy()), ("all records", np.ones(len(df), bool))]:
         for scheme, g in schemes.items():
             print(f"\n== {label}, {scheme}")
             for rec in ["baseline", "A", "B", "C"]:
@@ -272,8 +272,8 @@ def main(out=None):
                 print(f"   {rec:9s} {s}")
 
     yb = np.where(df["Product_class"].str.startswith("solid carbon"), "solid carbon class", "other").astype(object)
-    report["binary_counts_24"] = pd.Series(yb).value_counts().to_dict()
-    print("\n== 24 records, binary target (solid carbon class vs other), leave-one-paper-out", report["binary_counts_24"])
+    report["binary_counts_all"] = pd.Series(yb).value_counts().to_dict()
+    print("\n== all records, binary target (solid carbon class vs other), leave-one-paper-out", report["binary_counts_all"])
     for rec in ["baseline", "A", "B", "C"]:
         s = score(df, yb, schemes["leave-one-paper-out"], rec, binary=True)
         report[f"binary | leave-one-paper-out | {rec}"] = s

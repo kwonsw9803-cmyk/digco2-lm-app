@@ -4,28 +4,35 @@ Usage (from the app folder):
     python scripts/add_literature_records.py data/review/literature_additions_2026-11-20.json
 
 Input is a JSON file with "records" (new rows) and "doi_updates" (DOI fixes for existing rows); see
-data/review/literature_additions_2026-11-20.json. Anything a record does not state is written as
-"Not reported" (or "Not applicable" where the field cannot apply), matching the existing database policy.
+data/review/literature_additions_2026-11-20.json (abstracts) and literature_additions_proposed_2026-11-24.json (full
+texts). Anything a record does not state is written as "Not reported" (or "Not applicable" where the field cannot
+apply), matching the existing database policy. A record whose "source" names a full text is marked as read from it;
+its "conditions" and "products" lists, if any, become rows of the Conditions and Products sheets.
 
 Updated:
   Final_LM_CO2_platform_database_with_descriptors.xlsx: Core_database, Mechanism_notes, Normalized_database,
-      Electrochemical_subset, Summary, Data_quality_summary
+      Electrochemical_subset, Conditions, Products, Summary, Data_quality_summary
   Step3_LM_CO2_database_analysis.xlsx: Analyzed_database and every count / cross-tab sheet
 Not updated: Step4_ML_ready_dataset.xlsx and the model (retraining is a separate, reviewed step).
 
 Before writing, the script recomputes the derived sheets from the current rows and stops if they do not match
-the stored sheets, so the refresh cannot silently change their definitions. Records whose DOI is already in
-Core_database are skipped, so running the script twice adds nothing.
+the stored sheets, so the refresh cannot silently change their definitions; after writing it checks again. Records
+whose DOI is already in Core_database are skipped, so running the script twice adds nothing.
 """
 
 import json
 import sys
+from copy import copy
 from pathlib import Path
 
 import openpyxl
 import pandas as pd
+from openpyxl.utils import get_column_letter
 
 APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+from digco2 import conditions as cond_mod  # noqa: E402
+
 FINAL = APP / "Final_LM_CO2_platform_database_with_descriptors.xlsx"
 STEP3 = APP / "Step3_LM_CO2_database_analysis.xlsx"
 NR, NA = "Not reported", "Not applicable"
@@ -142,8 +149,25 @@ def check_reproduces(step3_sheets, a, wb_final_vals):
 
 
 # ---------------------------------------------------------------- building rows
+def full_text(rec):
+    return "full text" in str(rec.get("source", "")).lower()
+
+
+# pandas reads these strings back as missing values, so a row holding one would not reproduce after saving.
+READ_AS_MISSING = {"None", "NA", "N/A", "NULL", "NaN", "n/a", "nan", "null", "#N/A", "<NA>"}
+
+
+def check_text(rows, what):
+    for row in rows:
+        for k, v in row.items():
+            if isinstance(v, str) and v.strip() in READ_AS_MISSING:
+                raise SystemExit(f"{what} {row.get('Record_ID')} {k} = {v!r} would be read back as missing; "
+                                 "write 'Not reported' or a description instead. Nothing written.")
+
+
 def build_rows(rec, rid, norm_cols, core_cols, mech_cols):
     ec = rec["Reaction_type_clean"] == "electrochemical"
+    given = {k: v for k, v in rec.items() if v is not None}
     norm = {c: NR for c in norm_cols}
     norm.update({"Record_ID": rid, "Paper_type_clean": "Experimental", "Data_notes": None})
     if "Entry" in norm_cols:
@@ -152,38 +176,96 @@ def build_rows(rec, rid, norm_cols, core_cols, mech_cols):
         norm[c] = NR if ec else NA
     # Carbon columns stay "Not reported" even for non-carbon products, as in the existing rows.
     for c in norm_cols:
-        if c in rec:
-            norm[c] = rec[c]
+        if c in given:
+            norm[c] = given[c]
     if not is_num(norm["Temp_representative_C"]):
         norm["Temp_min_C"] = norm["Temp_max_C"] = NR
-    source = f"Abstract via OpenAlex (retrieved 2026-11-20); doi:{rec['doi']}"
-    norm["Data_notes"] = " ".join(x for x in [rec.get("Data_notes"), "Extracted from the abstract only; full text not checked."] if x)
+    # The notes repeat the time as written, as in the existing rows.
+    if "Reaction_time_note" not in given and "Reaction_time_h" in given:
+        norm["Reaction_time_note"] = str(given["Reaction_time_h"])
+    if "Stability_note" not in given and is_num(given.get("Stability_h_value")):
+        norm["Stability_note"] = f"{given['Stability_h_value']} h stability run"
+    if full_text(rec):
+        source = given.get("Source_file") or f"{rec['source']}; doi:{rec['doi']}"
+        status, limitation = "Reported / partially extracted", "Requires validation / see paper details"
+        how = "Extracted from the full text; supporting information not read."
+    else:
+        source = f"Abstract via OpenAlex (retrieved 2026-11-20); doi:{rec['doi']}"
+        status, limitation = "Abstract only / partially extracted", "Abstract-level extraction; check full text"
+        how = "Extracted from the abstract only; full text not checked."
+    norm["Data_notes"] = " ".join(x for x in [given.get("Data_notes"), how] if x)
 
     core = {c: NR for c in core_cols}
     core.update({
         "Record_ID": rid, "Paper_type": "Experimental", "Pressure": NR,
         "Voltage_or_current": NA if not ec else NR, "FE_%": NA if not ec else NR,
         "Carbon_yield_or_rate": NR,
-        "Data_status": "Abstract only / partially extracted", "Source_file": source,
+        "Data_status": status, "Source_file": source,
         "DOI_or_URL": f"https://doi.org/{rec['doi']}",
     })
     for c in core_cols:
-        if c in rec:
-            core[c] = rec[c]
+        if c in given and c != "Source_file":
+            core[c] = given[c]
+    if "Stability_h" not in given and is_num(given.get("Stability_h_value")):
+        core["Stability_h"] = given["Stability_h_value"]
     for c in ["Paper_title", "Year", "LM_composition", "Reactor_or_cell", "CO2_feed", "Main_product",
               "Characterization_methods", "Mechanism_keyword"]:
         if c in norm and c in core_cols:
             core[c] = norm[c]
 
     mech = {
-        "Record_ID": rid, "Paper_title": rec["Paper_title"], "Active_species": rec.get("Active_species", NR),
+        "Record_ID": rid, "Paper_title": rec["Paper_title"], "Active_species": given.get("Active_species", NR),
         "Proposed_mechanism": rec["Mechanism_keyword"],
-        "Evidence_methods": rec.get("Characterization_methods", NR),
-        "Limitation_keyword": "Abstract-level extraction; check full text",
+        "Evidence_methods": given.get("Characterization_methods", NR),
+        "Limitation_keyword": limitation,
     }
     assert list(mech) == mech_cols, mech_cols
     analyzed = dict(norm, Temp_class=temp_class(norm["Temp_representative_C"]))
     return norm, core, mech, analyzed
+
+
+def page_text(v):
+    if v is None or str(v).strip() == "":
+        raise SystemExit("every condition and product of a record needs a page")
+    return f"p{v}" if isinstance(v, int) else str(v)
+
+
+def condition_rows(rec, rid, cond_cols, prod_cols):
+    """Rows of the Conditions and Products sheets for one record: Condition_ID R<id>-<n> in the order given,
+    products linked by the condition name, and the per-condition sums and main product computed as for the others."""
+    conds, ids, crows, prows = rec.get("conditions", []), {}, [], []
+    for i, c in enumerate(conds, start=1):
+        unknown = set(c) - set(cond_cols)
+        if unknown:
+            raise SystemExit(f"{rec['doi']}: condition fields not in the Conditions sheet: {sorted(unknown)}")
+        if c["Condition"] in ids:
+            raise SystemExit(f"{rec['doi']}: condition {c['Condition']!r} given twice")
+        ids[c["Condition"]] = f"R{rid}-{i}"
+        row = {k: v for k, v in c.items() if v is not None}
+        row.update(Condition_ID=ids[c["Condition"]], Record_ID=rid, Basis="published paper", Page=page_text(c.get("Page")))
+        crows.append(row)
+    for p in rec.get("products", []):
+        name = p.get("Condition") or (conds[0]["Condition"] if len(conds) == 1 else None)
+        if name not in ids:
+            raise SystemExit(f"{rec['doi']}: product {p['Product']} refers to an unknown condition {name!r}")
+        unknown = set(p) - set(prod_cols)
+        if unknown:
+            raise SystemExit(f"{rec['doi']}: product fields not in the Products sheet: {sorted(unknown)}")
+        row = {k: v for k, v in p.items() if v is not None}
+        metric = row.get("Metric") or cond_mod.FE
+        row.update(Condition_ID=ids[name], Record_ID=rid, Condition=name, Metric=metric, Basis="published paper",
+                   Page=page_text(p.get("Page")))
+        if "Unit" not in row and is_num(row.get("Value")) and metric in (cond_mod.FE, "selectivity"):
+            row["Unit"] = "%"
+        prows.append(row)
+    if prows:
+        bal = cond_mod.balance(pd.DataFrame(prows, columns=prod_cols)).set_index("Condition_ID")
+        for row in crows:
+            if row["Condition_ID"] in bal.index:
+                for col, v in bal.loc[row["Condition_ID"]].items():
+                    if v is not None and not (isinstance(v, float) and pd.isna(v)):
+                        row[col] = v
+    return crows, prows
 
 
 # ---------------------------------------------------------------- writing helpers
@@ -196,10 +278,21 @@ def last_data_row(ws):
     return max((c.row for row in ws.iter_rows() for c in row if c.value not in (None, "")), default=0)
 
 
-def append(ws, row_dict):
+def append(ws, row_dict, keep_style=False):
     r = last_data_row(ws) + 1
     for i, h in enumerate(header(ws), start=1):
-        ws.cell(row=r, column=i, value=row_dict.get(h))
+        cell = ws.cell(row=r, column=i, value=row_dict.get(h))
+        above = ws.cell(row=r - 1, column=i)
+        if keep_style and r > 2 and above.has_style:
+            cell._style = copy(above._style)
+
+
+def fit_tables(ws):
+    """Make each Excel table cover the whole header and all data rows."""
+    for t in ws.tables.values():
+        ref = f"A1:{get_column_letter(len([h for h in header(ws) if h is not None]))}{last_data_row(ws)}"
+        if t.ref != ref:
+            t.ref, t.autoFilter, t.tableColumns = ref, None, []
 
 
 def rewrite(ws, df):
@@ -286,14 +379,18 @@ def main(spec_path):
 
     known = set(core["DOI_or_URL"].astype(str).str.lower())
     next_id = int(core["Record_ID"].max()) + 1
-    new_norm, new_core, new_mech, new_an = [], [], [], []
+    cond_cols = list(pd.read_excel(FINAL, sheet_name="Conditions", nrows=0).columns)
+    prod_cols = list(pd.read_excel(FINAL, sheet_name="Products", nrows=0).columns)
+    new_norm, new_core, new_mech, new_an, new_cond, new_prod = [], [], [], [], [], []
     for rec in spec["records"]:
         if f"https://doi.org/{rec['doi']}".lower() in known:
             print(f"skip {rec['doi']} (already in Core_database)")
             continue
         n, c, m, an = build_rows(rec, next_id, list(norm.columns), list(core.columns), list(mech_df.columns))
+        cr, pr = condition_rows(rec, next_id, cond_cols, prod_cols)
         new_norm.append(n); new_core.append(c); new_mech.append(m); new_an.append(an)
-        print(f"add Record_ID {next_id}: {rec['Paper_title'][:70]}")
+        new_cond += cr; new_prod += pr
+        print(f"add Record_ID {next_id}: {rec['Paper_title'][:70]} ({len(cr)} conditions, {len(pr)} products)")
         next_id += 1
 
     core2 = pd.concat([core, pd.DataFrame(new_core)], ignore_index=True)
@@ -305,17 +402,26 @@ def main(spec_path):
         if old != u["DOI_or_URL"]:
             print(f"DOI Record_ID {u['Record_ID']}: {old} -> {u['DOI_or_URL']}")
             core2.at[idx[0], "DOI_or_URL"] = u["DOI_or_URL"]
+    for rows, what in ((new_norm, "Normalized row"), (new_core, "Core row"), (new_mech, "Mechanism row"),
+                       (new_cond, "Condition of record"), (new_prod, "Product of record")):
+        check_text(rows, what)
     norm2 = pd.concat([norm, pd.DataFrame(new_norm)], ignore_index=True)
     a2 = pd.concat([a, pd.DataFrame(new_an)], ignore_index=True)
 
     # ---- Final workbook
     wb = openpyxl.load_workbook(FINAL)
     for n, c, m in zip(new_norm, new_core, new_mech):
-        append(wb["Core_database"], c)
-        append(wb["Normalized_database"], n)
-        append(wb["Mechanism_notes"], m)
+        append(wb["Core_database"], c, keep_style=True)
+        append(wb["Normalized_database"], n, keep_style=True)
+        append(wb["Mechanism_notes"], m, keep_style=True)
         if n["Reaction_type_clean"] == "electrochemical":
-            append(wb["Electrochemical_subset"], n)
+            append(wb["Electrochemical_subset"], n, keep_style=True)
+    for row in new_cond:
+        append(wb["Conditions"], row, keep_style=True)
+    for row in new_prod:
+        append(wb["Products"], row, keep_style=True)
+    for name in ("Core_database", "Mechanism_notes", "Normalized_database", "Electrochemical_subset", "Conditions", "Products"):
+        fit_tables(wb[name])
     ws = wb["Core_database"]
     doi_col = header(ws).index("DOI_or_URL") + 1
     for u in spec.get("doi_updates", []):
@@ -331,14 +437,25 @@ def main(spec_path):
     # ---- Step3 workbook
     wb3 = openpyxl.load_workbook(STEP3)
     for an in new_an:
-        append(wb3["Analyzed_database"], an)
+        append(wb3["Analyzed_database"], an, keep_style=True)
+    fit_tables(wb3["Analyzed_database"])
     derived, summary = step3_derived(a2)
     for name, df in derived.items():
         rewrite(wb3[name], df)
     for k, v in summary:
         set_label_value(wb3["Analysis_summary"], 1, 2, k, v)
     wb3.save(STEP3)
-    print(f"saved: {len(core2)} core records ({len(new_core)} new), {len(spec.get('doi_updates', []))} DOI updates")
+
+    step3 = pd.read_excel(STEP3, sheet_name=None)
+    quality_ws = pd.read_excel(FINAL, sheet_name="Data_quality_summary", header=None)
+    try:
+        check_reproduces(step3, step3["Analyzed_database"], {"core": pd.read_excel(FINAL, sheet_name="Core_database"),
+                         "norm": pd.read_excel(FINAL, sheet_name="Normalized_database"),
+                         "labels": dict(zip(quality_ws[0], quality_ws[1]))})
+    except SystemExit as e:
+        raise SystemExit(f"The workbooks WERE saved, but read back they do not reproduce: {e} Restore them from git.")
+    print(f"saved: {len(core2)} core records ({len(new_core)} new), {len(new_cond)} conditions and {len(new_prod)} "
+          f"product rows added, {len(spec.get('doi_updates', []))} DOI updates; derived sheets reproduce")
 
 
 if __name__ == "__main__":

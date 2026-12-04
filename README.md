@@ -12,7 +12,7 @@ submitted experiment and the model (after Step 3). Version 0.4 and earlier also 
 |---|---|---|---|
 | | Overview | `/` | Reaction atlas: every record by reaction mode and product class |
 | | Evidence levels | `/evidence` | What each level can and cannot support |
-| Reported | Records | `/records` | 24 curated literature records with source links, conditions and products per record, plus curated experimental feedback |
+| Reported | Records | `/records` | 36 curated literature records with source links, conditions and products per record, plus curated experimental feedback |
 | Reported | Ask the records | `/ask` | TF-IDF retrieval over the records + optional Claude answer citing records as [R#] |
 | Reported | Element properties | `/elements` | Tabulated element descriptors |
 | Computed | Computed properties | `/computed` | DFT/AIMD records (`data/computational_data.csv`), session-only CSV upload, LOOCV regression |
@@ -48,16 +48,24 @@ Claude Pro/Max subscriptions.
   sheets). Add records with `python scripts/add_literature_records.py <additions.json>`: it appends to every sheet,
   refreshes the derived sheets, and skips DOIs already present. Records 19–24 were added on 2026-11-20 from
   abstracts (`data/review/literature_additions_2026-11-20.json`; screening of all candidates in
-  `data/review/literature_candidates_2026-11-20.csv`). `Step4_ML_ready_dataset.xlsx` and the model still use the
-  original 18 records: retraining on 24 was evaluated on 2026-11-23 and 2026-11-24 and not adopted (see Model note).
-- The same workbook holds `Conditions` (58 rows, one per record and condition) and `Products` (66 rows, one per condition
-  and product), read from the main text of the papers with page numbers. Rules: a number is entered only if the authors
+  `data/review/literature_candidates_2026-11-20.csv`). Records 25–36 were added on 2026-12-01 from full texts
+  (`data/review/literature_additions_proposed_2026-11-24.json`; screening, scope decisions and reasons in
+  `data/review/literature_candidates_2026-11-24.csv`). Scope: the metal or alloy is liquid during the reaction and is
+  the catalyst or the medium; molten-salt electrolysis, batteries and other co-reactants are left out for now. Record
+  36 (Ga@GaOOH) was added by decision although the paper does not show that its gallium is liquid; one paper (D16) is on
+  hold for the same reason. Formate is still mapped to 'liquid oxygenates' (no formate class yet). `Step4_ML_ready_dataset.xlsx` and the model still use the
+  original 18 records: retraining on all records was evaluated on 2026-11-23, 2026-11-24 and 2026-12-01 (36 records)
+  and not adopted (see Model note).
+- The same workbook holds `Conditions` (93 rows, one per record and condition) and `Products` (124 rows, one per condition
+  and product), read from the main text of the papers with page numbers (records 25–27: Europe PMC full text, no pages). Rules: a number is entered only if the authors
   state it; `Evidence` says whether it was measured, obtained by difference, estimated, shown only in a figure or merely
   mentioned; a product that was not measured is not zero; sums are not forced to 100. `Main_CO2_product` is named only
   when no unmeasured part of the charge could be larger (`digco2/conditions.py`). Records 17 and 18 (thesis chapters
   without a PDF) carry database values only. `python scripts/apply_conditions.py 2026-11-24` rebuilds both sheets from
   the reviewed tables in `data/review` and applies `record_corrections_2026-11-24.csv` (values of records 1, 7, 11, 12,
-  14, 16 and 24, and a note on records 19-24) and `record_entries_2026-11-24.csv`.
+  14, 16 and 24, and a note on records 19-24) and `record_entries_2026-11-24.csv`. Records 25–36 brought their own
+  conditions and products through `add_literature_records.py`; since `apply_conditions.py` replaces both sheets as a
+  whole, it now stops before writing.
 - `Product_class` is the main product. Where it depends on the condition a record has several entries (column `Entry`) in
   Normalized_database, Electrochemical_subset and Analyzed_database: record 14 is 14-1 (no water, CO) and 14-2 (2 M water,
   mixed C1 products). Core_database and Mechanism_notes keep one row per record. Record 12 stays solid carbon although only
@@ -97,15 +105,19 @@ but random-forest sampling differs between versions, so its predictions differ f
 ### Validation
 
 `scripts/evaluate_classifier.py data/model_evaluation.json` (about half an hour) compares the classifier with the
-majority-class baseline; the app shows the saved report. Result on 2026-11-24 with the current classes,
+majority-class baseline; the app shows the saved report. Result on 2026-12-01 with the current classes,
 leave-one-paper-out, median of 10 seeds, in entries (record 14 has two):
 
 | Data | Baseline | Original recipe |
 |---|---|---|
 | 18 records (19 entries) | 12/19 | 7/19 |
-| 24 records (25 entries; retrained, not deployed) | 14/25 | 10/25 |
-| 6 newer records, deployed model | 2/6 | 2/6 |
+| 36 records (37 entries; retrained, not deployed) | 14/37 | 17/37 |
+| 18 newer records, deployed model | 2/18 | 2/18 |
 
-With the classes of 2026-11-23 (record 14 as solid carbon) it was 13/18 against 8/18 and 15/24 against 12/24.
-No recipe beats the baseline, so the deployed model was kept. The LOOCV accuracy of 0.667 stored in Step4
+With 36 records the retrained recipe passes the baseline for the first time, but the 95% intervals overlap (31–62%
+against 24–54%), and for 'solid carbon or not' it gets 29/37 while the single rule 'electrochemical = not solid
+carbon' gets 32/37. The deployed model was therefore kept. Earlier results, recipe against baseline: 10/25 against
+14/25 with 24 records (2026-11-24); with the classes of 2026-11-23 (record 14 as solid carbon) 8/18 against 13/18 and
+12/24 against 15/24.
+The LOOCV accuracy of 0.667 stored in Step4
 `Model_summary` is reproduced only without class weights; the deployed settings give 0.50 on the same 18 rows.

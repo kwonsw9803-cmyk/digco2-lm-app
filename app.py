@@ -173,7 +173,7 @@ def training_categories(column):
 
 
 def render_independent_checks(ev):
-    """Cross-validation and unseen-record checks, including the 24-record retraining that was not deployed."""
+    """Cross-validation and unseen-record checks, including the retraining on all records that was not deployed."""
 
     def row(test, key, rec):
         s, b = ev[f"{key} | {rec}"], ev[f"{key} | baseline"]
@@ -194,7 +194,7 @@ def render_independent_checks(ev):
             "Always 'solid carbon'": f"{sum(r['actual'] == 'solid carbon' for r in new)} of {len(new)}",
             "95% interval of classifier accuracy": "too few records",
         },
-        row("Retrained on 24 records (not deployed), leave-one-paper-out", "24 records | leave-one-paper-out", "A"),
+        row(f"Retrained on {ev['inputs']['records']} records (not deployed), leave-one-paper-out", "all records | leave-one-paper-out", "A"),
     ]
     st.markdown("**Independent checks** (median of 10 random seeds)")
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
@@ -214,9 +214,20 @@ def render_independent_checks(ev):
         f"For records {' and '.join(str(r) for r in onset)} the model was trained on the onset potential; the records now list "
         "the applied potential. " if onset else ""
     )
+    re_s, re_b = ev["all records | leave-one-paper-out | A"], ev["all records | leave-one-paper-out | baseline"]
+    if re_s["correct_median"] > re_b["correct_median"]:
+        lo, hi = re_s["wilson95_of_median"]
+        blo, bhi = re_b["wilson95_of_median"]
+        retrain = (
+            f"Retraining on {n} records gets {re_s['correct_median']:g} of {re_s['n']} entries right, against "
+            f"{re_b['correct_median']:g} for always answering the most common class. The 95% intervals overlap "
+            f"({lo:.0%} to {hi:.0%} against {blo:.0%} to {bhi:.0%}), so the deployed model still uses the original 18."
+        )
+    else:
+        retrain = f"Retraining on {n} records did not beat the baseline either, so the deployed model still uses the original 18."
     st.markdown("**Known limits**")
     st.markdown(
-        f"- Retraining on {n} records did not beat the baseline either, so the deployed model still uses the original 18.\n"
+        f"- {retrain}\n"
         f"- For 'solid carbon as the class or not', the retrained recipe gets {binary['correct_median']:g} of {binary['n']}, but the "
         f"single rule 'electrochemical = no, anything else = yes' gets {ev['binary_single_rule_correct']} of {binary['n']} (rule read "
         "off the same data). Nothing here shows that the model has learned additive chemistry.\n"
@@ -582,8 +593,8 @@ elif page == "Evidence levels":
     rows = [
         ("Reported", f"{n_lit} published records, plus tabulated element properties",
          "What a study observed, under its own conditions.",
-         "A rate or yield for other conditions. The main rows of records 19 to 24 come from abstracts; their conditions and "
-         "products come from the papers.",
+         "A rate or yield for other conditions. The main rows of records 19 to 24 come from abstracts; everything else, "
+         "their conditions and products included, comes from the papers.",
          ["Database", "Literature Agent", "Descriptor Explorer"]),
         ("Computed", f"{len(comp_df)} values from the Open Quantum Materials Database",
          "Relative bulk stability at 0 K, for example how strongly an element holds oxygen.",
@@ -622,6 +633,7 @@ elif page == "Evidence levels":
 
 elif page == "About":
     ui.page_header("About and references")
+    n_lit = load_excel_sheet(step3_file, "Analyzed_database")["Record_ID"].nunique() if step3_file.exists() else 0
     st.markdown(
         "DigCO2-LM collects published results on CO₂ conversion with liquid metals and keeps them apart from "
         "anything computed, modelled or written by AI. It is for research and education."
@@ -651,7 +663,7 @@ elif page == "About":
     st.dataframe(
         pd.DataFrame(
             [
-                ("Literature records", "Available", "24 curated records with source links"),
+                ("Literature records", "Available", f"{n_lit} curated records with source links"),
                 ("Conditions and products", "Available", "Read from the main text, with pages; supporting information not read"),
                 ("Element properties and map", "Available", "Similarity heuristic, not an activity model"),
                 ("Computed properties", "Available", "Public bulk data only; session upload available"),

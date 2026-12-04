@@ -16,7 +16,9 @@ Updated:
 Not updated: Step4_ML_ready_dataset.xlsx and the model. Product_class changes only where record_entries says so.
 
 A cell is changed only if it still holds the old value of the corrections file; anything else stops the script before
-it writes. Running it twice changes nothing.
+it writes. Running it twice changes nothing. Records added later by add_literature_records.py bring their own
+condition and product rows; since this script replaces both sheets as a whole, it stops when a record of the workbook
+has no condition in the CSV.
 """
 
 import sys
@@ -167,14 +169,6 @@ def set_entries(ws, entries):
                 ws.cell(r, col[c], v if number is None else int(number) if number == int(number) else number)
 
 
-def fit_tables(ws):
-    """Make each Excel table cover the whole header and all data rows."""
-    for t in ws.tables.values():
-        ref = f"A1:{get_column_letter(len([h for h in alr.header(ws) if h is not None]))}{alr.last_data_row(ws)}"
-        if t.ref != ref:
-            t.ref, t.autoFilter, t.tableColumns = ref, None, []
-
-
 def frame(ws):
     head = alr.header(ws)
     return pd.DataFrame([[c.value for c in row] for row in ws.iter_rows(min_row=2, max_row=alr.last_data_row(ws))], columns=head)
@@ -226,7 +220,7 @@ def main(date):
     for ws in (wb["Normalized_database"], wb["Electrochemical_subset"], wb3["Analyzed_database"]):
         set_entries(ws, entries)
     for name in ("Core_database", "Mechanism_notes", "Normalized_database", "Electrochemical_subset"):
-        fit_tables(wb[name])
+        alr.fit_tables(wb[name])
     write_sheet(wb, "Conditions", conditions, like="Normalized_database", after="Electrochemical_subset")
     write_sheet(wb, "Products", products, like="Normalized_database", after="Conditions")
     ws = wb["README"]
